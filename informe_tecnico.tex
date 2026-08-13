@@ -1,0 +1,357 @@
+\documentclass[11pt,a4paper]{article}
+
+% ---------------------------------------------------------------------
+% Paquetes
+% ---------------------------------------------------------------------
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[spanish]{babel}
+\usepackage[margin=2.5cm]{geometry}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{array}
+\usepackage{enumitem}
+\usepackage{hyperref}
+\usepackage{xcolor}
+\usepackage{parskip}
+\usepackage{titlesec}
+\usepackage[protrusion=true]{microtype}
+
+\sloppy
+\tolerance=9999
+\emergencystretch=3em
+\Urlmuskip=0mu plus 1mu
+
+\hypersetup{
+    colorlinks=true,
+    linkcolor=blue,
+    urlcolor=blue,
+    citecolor=blue,
+    pdftitle={Informe Tecnico - CODEFEST AD ASTRA 2026 - Equipo KunturUN\_1},
+}
+
+\titlespacing*{\section}{0pt}{1.4em}{0.7em}
+\titlespacing*{\subsection}{0pt}{1.1em}{0.5em}
+
+\newcommand{\code}[1]{\texttt{#1}}
+
+% ---------------------------------------------------------------------
+% Datos del documento
+% ---------------------------------------------------------------------
+\title{\vspace{-1.5cm}Informe T\'ecnico --- Etapa 1, Base de Conocimiento\\
+\large CODEFEST AD ASTRA 2026}
+\author{Equipo KunturUN\_1}
+\date{}
+
+\begin{document}
+\maketitle
+\vspace{-2em}
+
+% =======================================================================
+\section{Estrategia de chunking}
+% =======================================================================
+
+Se utiliz\'o una estrategia \textbf{por oraci\'on con empaquetado hasta un
+l\'imite de palabras/tokens} (sin ventana deslizante ni solapamiento):
+
+\begin{enumerate}[leftmargin=1.5em]
+  \item El texto extra\'ido de cada documento se segmenta en oraciones
+    mediante un separador basado en puntuaci\'on (\code{.}, \code{?}, \code{!})
+    seguido de may\'uscula o d\'igito.
+  \item Las oraciones consecutivas se agrupan de forma voraz en un
+    fragmento mientras no se superen \textbf{220 palabras} ni \textbf{480
+    tokens} (medidos con el tokenizador del propio encoder). Al llegar al
+    l\'imite, se cierra el fragmento y se empieza uno nuevo con la
+    siguiente oraci\'on.
+  \item Para datos tabulares (CSV/XLSX) y geoespaciales (PBF), la unidad
+    base es la fila/elemento, representada como pares \code{columna: valor};
+    si una fila excede el l\'imite de palabras, se divide en varios
+    fragmentos por grupos de columnas (nunca a mitad de un par
+    columna:valor).
+\end{enumerate}
+
+\textbf{Justificaci\'on:} el requisito de completitud ling\"u\'istica
+(Secci\'on 3.3 del reto) es una restricci\'on dura; empaquetar por oraci\'on
+la satisface por construcci\'on, sin necesidad de post-procesar los cortes.
+El l\'imite de 220 palabras se fij\'o \textbf{por debajo} del l\'imite de
+salida de 250 palabras (Secci\'on 9.2.1) para que \textbf{ning\'un fragmento
+indexado necesite volver a dividirse en la etapa de recuperaci\'on} --- los
+top-10 fragmentos se devuelven directamente. El l\'imite de 480 tokens deja
+margen bajo el tope de 512 tokens t\'ipico de los encoders BERT, evitando
+truncamiento silencioso.
+
+No se utiliz\'o solapamiento entre chunks por simplicidad; se documenta
+como posible mejora futura si se dispone de m\'as tiempo (reducir\'ia el
+riesgo de que una idea quede dividida entre dos fragmentos consecutivos).
+
+% =======================================================================
+\section{Encoder seleccionado}
+% =======================================================================
+
+\textbf{Modelo:} \code{intfloat/\allowbreak multilingual-e5-small} (HuggingFace,
+licencia MIT).
+
+\begin{center}
+\begin{tabularx}{\linewidth}{@{}l X@{}}
+\toprule
+\textbf{Criterio} & \textbf{Justificaci\'on} \\
+\midrule
+Soporte multiling\"ue & Entrenado y evaluado en m\'as de 90 idiomas,
+  incluyendo espa\~nol, ingl\'es y portugu\'es --- los tres idiomas del
+  corpus. \\
+Arquitectura & Encoder tipo BERT (bidireccional); no es un modelo
+  generativo, cumple la restricci\'on de la Secci\'on 8.3. \\
+Dimensionalidad & 384 dimensiones --- bajo costo de almacenamiento y
+  b\'usqueda exacta viable con \code{IndexFlatIP}. \\
+Longitud m\'axima & 512 tokens, compatible con la estrategia de chunking
+  (fragmentos $\leq$ 480 tokens). \\
+Benchmarks & Modelo de la familia E5, dise\~nada espec\'ificamente para
+  tareas de recuperaci\'on densa (evaluada en MTEB/BEIR). \\
+Eficiencia & Variante ``small'' ($\sim$118M par\'ametros), ejecutable en CPU
+  en tiempos razonables dado el volumen del corpus del reto. \\
+Licencia & MIT. \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+Se us\'o un \textbf{\'unico encoder} (no se combinaron m\'ultiples espacios
+vectoriales) para minimizar la complejidad de la etapa de recuperaci\'on,
+dado el tiempo disponible. Siguiendo la recomendaci\'on del modelo E5, las
+consultas se codifican con el prefijo \code{"query: "} y los fragmentos con
+\code{"passage: "} para maximizar la calidad de la recuperaci\'on
+asim\'etrica pregunta-pasaje.
+
+% =======================================================================
+\section{\'Indice FAISS}
+% =======================================================================
+
+Se utiliz\'o \code{IndexFlatIP} (producto interno exacto) sobre vectores
+normalizados a norma unitaria, lo que equivale a maximizar la similitud
+coseno (Secciones 5.2 y 8.2 del reto). Se opt\'o por un \'indice plano y
+exacto --- en lugar de \code{IndexIVFFlat} o \code{IndexHNSW} --- porque el
+volumen de fragmentos esperado para este reto no justifica el costo de
+ajuste (n\'umero de clusters, \code{nprobe}, par\'ametros de grafo) que
+exigen los \'indices aproximados, y un \'indice exacto elimina una fuente
+adicional de p\'erdida de calidad en la m\'etrica NDCG@10.
+
+% =======================================================================
+\section{Agregaci\'on de fragmentos a nivel de documento}
+% =======================================================================
+
+Para cada consulta se recuperan los \code{TOP\_K\_CANDIDATOS = 50}
+fragmentos m\'as similares por coseno. Estos se agrupan por \code{doc\_id}
+y a cada documento se le asigna la puntuaci\'on de su \textbf{mejor
+fragmento} (\emph{max pooling}, expl\'icitamente permitido en la
+Secci\'on 8.6). Los 3 documentos con mayor puntuaci\'on agregada se
+reportan en el campo \code{documents}; los 10 fragmentos con mayor
+puntuaci\'on individual (dentro del mismo pool de 50 candidatos) se
+reportan en \code{fragments}.
+
+% =======================================================================
+\section{Formatos de origen procesados}
+% =======================================================================
+
+El corpus entregado por ADL consta de \textbf{1826 documentos} (459 en
+Fen\'omeno 1, 479 en Fen\'omeno 2, 888 en Fen\'omeno 3), catalogados en un
+\'indice oficial (\code{Indice\_Datos\_Codefest.xlsx}, hoja ``Inventario de
+Archivos'') que asigna a cada archivo un \code{DOC\_ID} estandarizado. Se
+us\'o ese \code{DOC\_ID} como \code{doc\_id} y el nombre de archivo
+estandarizado como \code{fuente}, en lugar de generar identificadores
+propios, para mantener la trazabilidad con la nomenclatura oficial del
+reto. Este mismo \'indice permiti\'o excluir autom\'aticamente 11 archivos
+de cat\'alogo/registro (metadata del propio proceso de descarga de ADL,
+p.\ ej.\ \code{*\_catalogo.json}, \code{*\_registro.json}) que no son
+documentos de contenido.
+
+\begin{center}
+\small
+\begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}p{0.13\linewidth} >{\raggedright\arraybackslash}p{0.27\linewidth} X@{}}
+\toprule
+\textbf{Formato} & \textbf{Herramienta} & \textbf{Cobertura real} \\
+\midrule
+PDF &
+  PyMuPDF + fallback OCR (\code{pytesseract} + \code{tesseract-ocr},
+  \code{spa+eng}) p\'agina por p\'agina &
+  \textbf{759 / 759 (100\%)}. 48 PDF eran escaneados (imagen pura, 0
+  caracteres extra\'ibles con PyMuPDF); se recuperaron \'integramente
+  v\'ia OCR (Secci\'on 5.2), aportando 1590 fragmentos adicionales. \\
+CSV / XLSX &
+  pandas, fila $\rightarrow$ pares columna:valor, con autodetecci\'on de
+  delimitador &
+  30 / 30 (100\%). Un \code{.csv} tra\'ia tabulaciones en vez de comas; se
+  resolvi\'o detectando el delimitador real en vez de asumir coma. \\
+JSON &
+  Extracci\'on de campos conocidos (\code{title}, \code{body\_text},
+  \code{body\_paragraphs}, \ldots) &
+  950 / 954 (99.6\%). Los 4 restantes est\'an gen\'uinamente vac\'ios
+  (logs de estado de feeds RSS, \'indices de cach\'e, arrays \code{[]}),
+  no es una falla de extracci\'on. \\
+PBF (mapas) &
+  \code{mapbox-vector-tile} &
+  73 / 73 (100\%). \textbf{Hallazgo relevante:} estos \code{.pbf} no son
+  extractos de OpenStreetMap (como asume la Secci\'on 2.1 del reto) sino
+  teselas vectoriales tipo Mapbox Vector Tile (MVT), organizadas en una
+  pir\'amide \code{tiles/<z>/<x>/<y>.pbf} (fuente: Amazon Underworld).
+  Contienen atributos por municipio/departamento sobre presencia de
+  grupos armados --- de alta relevancia para el Fen\'omeno 3. \\
+Markdown / TXT & Lectura directa & 1 / 1 \\
+HTML & BeautifulSoup & No se recibieron archivos \code{.html} en el
+  corpus final, aunque el soporte est\'a implementado. \\
+Im\'agenes (jpg/avif) &
+  OCR con \code{pytesseract} (implementado, sin resultado en estos
+  archivos) &
+  0 / 9 (0.5\% del corpus). Portadas/figuras mayormente decorativas o
+  gr\'aficos sin texto reconocible; se intent\'o OCR pero no produjo
+  texto \'util. \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\textbf{Cobertura global:} de 1826 documentos, 1806 (98.9\%) aportaron al
+menos un fragmento a la base vectorial; solo 20 quedaron fuera (4 JSON
+vac\'ios + 9 im\'agenes sin texto reconocible + 7 volcados bibliogr\'aficos
+excluidos deliberadamente, Secci\'on 5.1), documentados con su motivo
+exacto --- ning\'un archivo se descart\'o en silencio.
+
+\subsection{Exclusi\'on deliberada de volc\'ados bibliogr\'aficos masivos}
+
+Se excluyeron adicionalmente 7 archivos del observatorio
+\code{AI\_Index\_Stanford} (fen\'omeno 1) que son extractos crudos de
+b\'usquedas bibliogr\'aficas en PubMed (\code{pubmed-artificial-intelligence},
+\code{pubmed-robotics}, \code{pubmed-machine-learning},
+\code{pubmed-computer-vision}, \code{pubmed-nlp}) y de literatura sobre
+COVID-19 (\code{lit-covid-ai-covid-literature}, duplicado en formato
+\code{.csv} y \code{.xlsx} con el mismo contenido). En conjunto suman
+\textbf{m\'as de 240{,}000 filas} (91\% del volumen tabular total del
+corpus) y consisten en metadatos bibliogr\'aficos (PMID, t\'itulo, revista)
+sin relaci\'on tem\'atica aparente con ninguna de las 50 consultas de
+evaluaci\'on, todas centradas en IA en defensa, seguridad espacial y
+din\'amicas territoriales en Am\'erica Latina --- no en bibliometr\'ia
+m\'edica.
+
+Indexar estos archivos \'integros habr\'ia multiplicado por $\sim$5 el
+tiempo de c\'omputo de embeddings (de $\sim$1-1.5 horas a $\sim$5 horas en
+CPU) sin beneficio esperable en NDCG@10 o F1@3. Se opt\'o por excluirlos
+expl\'icitamente (quedan registrados por nombre en \code{build\_index.py},
+con el motivo impreso en consola al omitirlos) en lugar de truncarlos en
+silencio. Si se dispusiera de m\'as tiempo de c\'omputo, la extensi\'on
+natural ser\'ia indexarlos completos o, como alternativa intermedia, tomar
+una muestra representativa de cada uno.
+
+\subsection{OCR de PDF escaneados}
+
+48 de los 759 PDF (6.3\%) no ten\'ian capa de texto extra\'ible
+(verificado: 0 caracteres con PyMuPDF en todas sus p\'aginas), en su
+mayor\'ia boletines de ``Alertas Tempranas'' (Fen\'omeno 3) y algunos
+reportes de otros observatorios. Para estos casos se implement\'o un
+fallback: cada p\'agina se renderiza como imagen (200 DPI, v\'ia
+\code{PyMuPDF.get\_pixmap}) y se le aplica OCR con \code{pytesseract}
+(motor \code{tesseract} 5.5, idiomas espa\~nol + ingl\'es). El fallback
+solo se activa cuando la extracci\'on de texto normal devuelve menos de 20
+palabras, para no penalizar el rendimiento en el resto del corpus. Los 48
+PDF se recuperaron exitosamente, aportando 1590 fragmentos nuevos (formato
+registrado como \code{pdf\_ocr} en la metadata, para distinguirlos de la
+extracci\'on de texto nativo). La actualizaci\'on se aplic\'o de forma
+incremental (\code{entrega/add\_ocr\_pdfs.py}): los nuevos fragmentos se
+embebieron y se agregaron al \'indice FAISS existente sin recalcular los
+$\sim$99{,}000 vectores ya calculados.
+
+% =======================================================================
+\section{Grafo de conocimiento (bonus)}
+% =======================================================================
+
+Se implement\'o el componente opcional descrito en la Secci\'on 7 del
+reto, con un alcance deliberadamente acotado para mantener el costo de
+c\'omputo razonable en CPU (\code{entrega/build\_graph.py}).
+
+\textbf{Reconocimiento de entidades (NER).} Se us\'o el modelo encoder
+\code{Davlan/\allowbreak distilbert-base-multilingual-cased-ner-hrl} (HuggingFace,
+DistilBERT multiling\"ue, cubre espa\~nol / ingl\'es / portugu\'es entre otros
+idiomas), aplicado sobre una \textbf{muestra acotada} de la base vectorial:
+como m\'aximo 10 fragmentos por documento, \textbf{espaciados
+uniformemente} a lo largo del documento (no solo los primeros). Esta
+decisi\'on de muestreo se tom\'o tras observar emp\'iricamente que tomar
+\'unicamente los primeros fragmentos sesga el grafo hacia portadas, tablas
+de contenido y listas de autores de los reportes (produciendo un grafo
+dominado por nombres de personas poco relevantes); espaciar la muestra a
+lo largo de todo el documento produjo un grafo dominado por actores
+geopol\'iticamente relevantes (pa\'ises, organizaciones), mucho m\'as
+\'util para el dominio del reto. La muestra final fue de 11{,}019
+fragmentos (de 1758 documentos), procesados en $\sim$75 minutos.
+
+\textbf{Extracci\'on de relaciones.} Se us\'o la heur\'istica de
+\textbf{co-ocurrencia dentro del mismo fragmento}, expl\'icitamente
+permitida en la Secci\'on 7.2 del reto (``relaciones sem\'anticas entre
+pares de entidades dentro del mismo fragmento o p\'arrafo''): toda pareja
+de entidades distintas que aparece en el mismo chunk queda conectada por
+una arista \code{co\_ocurre\_con}, con peso igual al n\'umero de
+fragmentos donde coinciden y con el/los \code{doc\_id} y \code{chunk\_id}
+de evidencia como atributos, para trazabilidad hacia el texto de origen.
+No se implement\'o clasificaci\'on de relaciones tipadas (p.\ ej.\
+``desarrolla'', ``regula'', como en el ejemplo de la Secci\'on 7.1) por el
+tiempo adicional que requerir\'ia un modelo de extracci\'on de relaciones
+dedicado; el grafo resultante es no dirigido, dado el car\'acter
+sim\'etrico de la co-ocurrencia.
+
+\textbf{Resultado:} 23{,}055 nodos (entidades \'unicas, normalizadas por
+texto en min\'usculas) y 290{,}269 aristas. Las entidades con mayor grado
+de conexi\'on son consistentes con el dominio del reto: \emph{China},
+\emph{United States}, \emph{Russia}, \emph{NASA}, \emph{Colombia},
+\emph{Air Force}, \emph{Ukraine}, \emph{United Nations}, presentes en los
+tres fen\'omenos. El grafo se export\'o con \code{networkx.write\_graphml()}
+a \code{entrega/base\_vectorial/grafo/grafo.graphml}.
+
+\textbf{Vinculaci\'on con la base vectorial:} cada arista referencia el
+\code{doc\_id} y \code{chunk\_id} del fragmento donde se observ\'o la
+co-ocurrencia, permitiendo recuperar el texto exacto que sustenta cada
+relaci\'on desde \code{metadata.jsonl}. No se implement\'o la
+integraci\'on en la etapa de recuperaci\'on descrita en la Secci\'on 8.5
+(fusi\'on de candidatos del grafo con resultados de FAISS v\'ia RRF) por
+alcance/tiempo; \code{generador.py} opera \'unicamente sobre el \'indice
+vectorial, conforme al pipeline obligatorio.
+
+% =======================================================================
+\section{Cifras del corpus procesado (ejecuci\'on final)}
+% =======================================================================
+
+\begin{itemize}[leftmargin=1.5em]
+  \item Documentos totales en el inventario de ADL: \textbf{1826}
+  \item Documentos con al menos un fragmento indexado: \textbf{1806
+    (98.9\%)}
+  \item Documentos omitidos/excluidos: \textbf{20} = 4 JSON vac\'ios + 9
+    im\'agenes sin texto reconocible + 7 volc\'ados bibliogr\'aficos
+    excluidos deliberadamente (Secci\'on 5.1)
+  \item \textbf{Fragmentos totales indexados: 100{,}833} (99{,}243 del
+    build inicial + 1590 recuperados v\'ia OCR de PDF escaneados; sin la
+    exclusi\'on bibliogr\'afica de la Secci\'on 5.1 hubiesen sido
+    $\sim$347{,}000)
+  \item Dimensi\'on del embedding: 384 (\code{intfloat/\allowbreak multilingual-e5-small})
+  \item Tiempo de extracci\'on + chunking (sin embeddings): $\sim$2
+    minutos en CPU (8 n\'ucleos)
+  \item Tiempo de c\'alculo de embeddings (backend ONNX int8): $\sim$3.4
+    horas en CPU (8 n\'ucleos), a un ritmo de $\sim$7.8 fragmentos/segundo
+  \item Tiempo de OCR + embeddings incrementales de los 48 PDF escaneados:
+    $\sim$65 minutos
+  \item Tiempo de construcci\'on del grafo de conocimiento (NER sobre
+    11{,}019 fragmentos muestreados): $\sim$75 minutos
+  \item Tama\~no final de la base vectorial: \code{index.faiss} $\sim$147
+    MB + \code{metadata.jsonl} $\sim$132 MB
+  \item Tama\~no del grafo de conocimiento: \code{grafo.graphml}
+    $\sim$66 MB (23{,}055 nodos, 290{,}269 aristas)
+  \item \code{resultados.jsonl}: 50 l\'ineas (q001--q050), validado contra
+    el esquema de la Secci\'on 9 --- 0 errores de esquema, 0 fragmentos
+    que excedan 250 palabras (m\'aximo real: 220, promedio: 195), 0
+    documentos duplicados dentro de una misma consulta.
+\end{itemize}
+
+% =======================================================================
+\section{Reproducibilidad}
+% =======================================================================
+
+\code{entrega/generador.py} es determinista: dado el mismo
+\code{index.faiss} / \code{metadata.jsonl} y el mismo archivo de
+consultas, produce siempre el mismo \code{resultados.jsonl} (no hay
+componentes aleatorios ni generativos en la etapa de recuperaci\'on,
+conforme a la Secci\'on 8.3).
+
+\end{document}

@@ -1,0 +1,23 @@
+# CODEFEST AD ASTRA 2026 - Etapa 1
+# Dependencias necesarias para el pipeline.
+
+sentence-transformers>=2.7.0
+optimum[onnxruntime]>=1.20.0  # backend ONNX int8 para acelerar embeddings en CPU
+faiss-cpu>=1.8.0
+PyMuPDF>=1.24.0          # extraccion de texto de PDF (import fitz) y render de paginas para OCR
+beautifulsoup4>=4.12.0   # limpieza de HTML
+lxml>=5.2.0              # parser rapido para BeautifulSoup
+pandas>=2.2.0            # CSV / XLSX
+openpyxl>=3.1.0          # motor de lectura de XLSX para pandas y del indice de ADL
+mapbox-vector-tile>=2.0.1  # lectura de los .pbf del corpus (son teselas MVT, no OSM)
+pytesseract>=0.3.10      # OCR de PDF escaneados e imagenes (requiere tambien el binario `tesseract`)
+Pillow>=10.0.0           # requerido por pytesseract
+
+# --- Solo para el componente bonus (grafo de conocimiento) ---
+networkx>=3.2             # construccion y exportacion GraphML del grafo
+# transformers ya viene como dependencia de sentence-transformers; se usa
+# tambien para el pipeline de NER en build_graph.py.
+
+# --- Dependencia de sistema (no instalable por pip) ---
+# El OCR requiere el binario `tesseract`:
+#   sudo apt install tesseract-ocr tesseract-ocr-spa
